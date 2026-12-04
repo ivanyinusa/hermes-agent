@@ -208,11 +208,45 @@ git push origin develop
 | 匿名查 workflow 返回 0 | 未认证 API 限制 | 带 token 查询，实际 34 个 active |
 | Windows `/tmp` 路径异常 | Git Bash 路径映射 | 用 stdin 管道或工作区路径 |
 | `xargs` 失败 | 环境变量过大 | 避免 xargs，直接处理 |
+| Fork 后 CI job 永久 `queued`，`runner_name` 为空 | workflow 使用 Blacksmith 专用 runner，Fork 无该服务 | 批量替换为 GitHub-hosted runner（见第 10 节） |
+| push workflow 文件被拒：`refusing to allow a PAT ... without workflow scope` | PAT 仅有 `repo` scope，GitHub 禁止无 `workflow` 权限的 token 修改 workflow | 重新生成带 `repo,workflow` scope 的 PAT |
 
 ---
 
-## 10. 安全提醒
+## 10. Fork 仓库的 CI Runner 适配
+
+上游仓库使用 Blacksmith 专用 runner（`blacksmith-*vcpu-*`）及专用 action（`useblacksmith/*`）。Fork 仓库无法接入 Blacksmith，导致所有 CI job 永久停留在 `queued`，`runner_name` 为空，PR 的必填检查永远不会完成。
+
+### 替换映射
+
+| 上游（Blacksmith） | Fork（GitHub-hosted） |
+|---|---|
+| `blacksmith-*vcpu-ubuntu-2404` | `ubuntu-24.04` |
+| `blacksmith-*vcpu-ubuntu-2404-arm` | `ubuntu-24.04-arm` |
+| `blacksmith-*vcpu-windows-2025` | `windows-2025` |
+| `blacksmith-*vcpu-windows-*-arm` / `windows-latest-*-core-arm` | `windows-11-arm` |
+| `blacksmith-*vcpu-macos-15` | `macos-15` |
+| `blacksmith-*vcpu-macos-latest` | `macos-latest` |
+| `useblacksmith/checkout@<sha>` | `actions/checkout@v4` |
+| `useblacksmith/build-push-action@<sha>` | `docker/build-push-action@v6` |
+| `useblacksmith/setup-docker-builder@<sha>` | `docker/setup-buildx-action@v3` |
+
+本次共替换 47 个 workflow 文件、249 处引用。替换脚本保留在 `.workbuddy/replace-blacksmith.py`（dry-run 默认，加 `--apply` 写入）。
+
+注意事项：
+- 注释中的 `useblacksmith/setup-docker-builder` 等文字无需替换，不参与执行。
+- `ubuntu-24.04-arm`、`windows-11-arm` 对公开仓库免费可用。
+- 替换后必须重新生成带 `workflow` scope 的 PAT 才能推送（见第 11 节）。
+
+---
+
+## 11. 安全提醒
 
 - PAT 仅在配置期间使用，完成后立即到 `https://github.com/settings/tokens` 删除。
 - 工作区文件中不应出现任何 token 明文，配置后需验证。
 - 分支保护启用 `enforce_admins`，避免误操作绕过检查。
+- **PAT scope 矩阵**：
+  - 仅 `repo`：可推送普通代码，**不能**修改 `.github/workflows/`（推送被拒）。
+  - `repo,workflow`：可推送全部内容，包括 workflow 变更。本次因替换 runner 需二次生成 token。
+  - 生成链接：`https://github.com/settings/tokens/new?scopes=repo,workflow&description=hermes-agent-workflow&expires=90`
+  - 长期复用：通过 `git credential approve` 写入 Git Credential Manager（Windows 凭据管理器加密存储），更新时重复执行即可覆盖旧凭据。
